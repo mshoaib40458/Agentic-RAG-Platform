@@ -35,26 +35,32 @@ def _split_with_llamaindex(texts_pages: list[tuple[int | None, str]]) -> list[Ch
 
     settings = get_settings()
     splitter = SentenceSplitter(
-        chunk_size=settings.chunk_size, chunk_overlap=settings.chunk_overlap
+        chunk_size=settings.chunk_size,
+        chunk_overlap=settings.chunk_overlap,
+        tokenizer=str.split,
     )
 
+    page_docs = [
+        LlamaDocument(text=text, metadata={"page": page_number})
+        for page_number, text in texts_pages
+        if text.strip()
+    ]
+    if not page_docs:
+        return []
+
     chunks: list[Chunk] = []
-    for page_number, text in texts_pages:
-        if not text.strip():
+    for node in splitter.get_nodes_from_documents(page_docs):
+        content = node.get_content().strip()
+        if not content:
             continue
-        page_doc = LlamaDocument(text=text, metadata={"page": page_number})
-        for node in splitter.get_nodes_from_documents([page_doc]):
-            content = node.get_content().strip()
-            if not content:
-                continue
-            chunks.append(
-                Chunk(
-                    index=len(chunks),
-                    text=content,
-                    page=page_number,
-                    token_count=_estimate_tokens(content),
-                )
+        chunks.append(
+            Chunk(
+                index=len(chunks),
+                text=content,
+                page=node.metadata.get("page"),
+                token_count=_estimate_tokens(content),
             )
+        )
     return chunks
 
 

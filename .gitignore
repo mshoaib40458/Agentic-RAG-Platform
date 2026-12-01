@@ -31,5 +31,6 @@ Thumbs.db
 .idea/
 .vscode/
 
-# --- Local notes (not needed on GitHub) ---
+# --- Local notes / media (not needed on GitHub) ---
 srs.txt
+*.mp4

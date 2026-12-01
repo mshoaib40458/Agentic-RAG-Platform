@@ -22,6 +22,7 @@ from app.core.exceptions import (
 )
 from app.db.models.document import Document
 from app.db.models.user import User
+from app.db.session import AsyncSessionLocal
 from app.ingestion.pipeline import DocumentIngestor
 from app.repositories.document_repo import DocumentRepository
 from app.repositories.query_repo import QueryRepository
@@ -49,6 +50,7 @@ class DocumentService:
         owner: User,
         category: str | None = None,
         collection: str = "default",
+        background: bool = False,
     ) -> Document:
         original_name = Path(upload.filename or "upload").name
         extension = Path(original_name).suffix.lower()
@@ -86,6 +88,14 @@ class DocumentService:
             status=DocumentStatus.QUEUED.value,
         )
         await self.documents.add(document)
+
+        if background:
+            await self.session.commit()
+            await self.session.refresh(document)
+            task = asyncio.create_task(_run_background_ingestion(document.id))
+            _BACKGROUND_TASKS.add(task)
+            task.add_done_callback(_BACKGROUND_TASKS.discard)
+            return document
 
         ingestor = DocumentIngestor(self.session)
         await ingestor.run(document)
@@ -192,3 +202,20 @@ class DocumentService:
         await self.session.flush()
         await asyncio.to_thread(path.unlink, missing_ok=True)
         bm25.invalidate()
+
+
+_BACKGROUND_TASKS: set[asyncio.Task[None]] = set()
+
+
+async def _run_background_ingestion(document_id: str) -> None:
+    """Ingest a queued document in its own DB session after the upload response returns."""
+    try:
+        async with AsyncSessionLocal() as bg_session:
+            repo = DocumentRepository(bg_session)
+            document = await repo.get(document_id)
+            if document is None:
+                return
+            await DocumentIngestor(bg_session).run(document)
+        bm25.invalidate()
+    except Exception:
+        logger.exception("background_ingestion_failed", extra={"document_id": document_id})

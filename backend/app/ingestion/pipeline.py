@@ -106,10 +106,10 @@ class DocumentIngestor:
 
         await self._clear_existing(document)
 
-        extracted = extract_document(path, document.file_type)
+        extracted = await asyncio.to_thread(extract_document, path, document.file_type)
         document.page_count = extracted.page_count
 
-        chunks = chunk_document(extracted)
+        chunks = await asyncio.to_thread(chunk_document, extracted)
         if not chunks:
             raise IngestionError("No content could be chunked.", code="no_chunks")
 

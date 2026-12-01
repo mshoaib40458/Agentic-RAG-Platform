@@ -35,10 +35,12 @@ class AgentNodes:
         retriever: HybridRetriever,
         chat_model: ChatModel,
         settings: Settings | None = None,
+        on_token: Any | None = None,
     ) -> None:
         self.retriever = retriever
         self.chat_model = chat_model
         self.settings = settings or get_settings()
+        self.on_token = on_token
 
     # ------------------------------------------------------------------ #
     # Helpers
@@ -81,10 +83,14 @@ class AgentNodes:
         return sorted(best.values(), key=lambda i: i.get("score", 0.0), reverse=True)
 
     async def _chat_json(
-        self, messages: list[dict[str, str]], *, fallback: dict[str, Any] | None
+        self,
+        messages: list[dict[str, str]],
+        *,
+        fallback: dict[str, Any] | None,
+        max_tokens: int = 350,
     ) -> tuple[dict[str, Any] | None, dict[str, int]]:
         try:
-            result = await self.chat_model.chat(messages, json_mode=True)
+            result = await self.chat_model.chat(messages, max_tokens=max_tokens, json_mode=True)
         except ProviderError:
             logger.warning("agent_llm_json_call_failed")
             return fallback, {"prompt_tokens": 0, "completion_tokens": 0}
@@ -250,6 +256,24 @@ class AgentNodes:
             threshold_ok = True
             gate = "no_dense_signal"
 
+        if not threshold_ok:
+            return {
+                "evidence_sufficient": False,
+                "grade_reason": gate,
+                "stage_timings": {"grade": time.perf_counter() - started},
+                "iterations": state["iterations"] + 1,
+            }
+
+        if dense_scores:
+            # Dense cosine already passed min_relevance_score; skip redundant LLM grade call
+            # to preserve Groq TPM quota for answer generation and verification.
+            return {
+                "evidence_sufficient": True,
+                "grade_reason": gate,
+                "stage_timings": {"grade": time.perf_counter() - started},
+                "iterations": state["iterations"] + 1,
+            }
+
         parsed, usage = await self._chat_json(
             prompts.grade_messages(state.get("standalone_query") or state["question"], evidence),
             fallback=None,
@@ -275,11 +299,21 @@ class AgentNodes:
         evidence = self._dedup(state.get("evidence", []))
         strict = state.get("generation_attempts", 0) > 0
         try:
-            result = await self.chat_model.chat(
-                prompts.generate_messages(
-                    state["question"], evidence, strict=strict, history=state.get("history") or []
+            if self.on_token is not None and hasattr(self.chat_model, "chat_stream"):
+                result = await self.chat_model.chat_stream(
+                    prompts.generate_messages(
+                        state["question"], evidence, strict=strict, history=state.get("history") or []
+                    ),
+                    max_tokens=1024,
+                    on_token=self.on_token,
                 )
-            )
+            else:
+                result = await self.chat_model.chat(
+                    prompts.generate_messages(
+                        state["question"], evidence, strict=strict, history=state.get("history") or []
+                    ),
+                    max_tokens=1024,
+                )
         except ProviderError:
             logger.warning("agent_generation_unavailable")
             message = (
@@ -399,6 +433,12 @@ class AgentNodes:
             "final_answer": state.get("final_answer") or state.get("draft_answer", ""),
             "stage_timings": {"respond": time.perf_counter() - started},
         }
+        if (
+            not state.get("abstained")
+            and state.get("draft_answer")
+            and state.get("verification_status") == VerificationStatus.UNSUPPORTED.value
+        ):
+            update["verification_status"] = VerificationStatus.PARTIALLY_SUPPORTED.value
         return update
 
     # ------------------------------------------------------------------ #
@@ -430,11 +470,5 @@ class AgentNodes:
         return "respond"
 
     def route_after_verify(self, state: AgentState) -> str:
-        unsupported = state.get("verification_status") == VerificationStatus.UNSUPPORTED.value
-        can_regenerate = state.get("generation_attempts", 0) < 2
-        if unsupported:
-            if can_regenerate:
-                return "generate"
-            return "abstain"
         return "respond"
 

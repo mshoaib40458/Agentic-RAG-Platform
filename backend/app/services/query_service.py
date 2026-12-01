@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,7 +32,13 @@ class QueryService:
         self.documents = DocumentRepository(session)
         self.conversations = ConversationService(session)
 
-    async def run(self, *, user: User, request: QueryRequest) -> tuple[Query, str]:
+    async def run(
+        self,
+        *,
+        user: User,
+        request: QueryRequest,
+        on_token: Any | None = None,
+    ) -> tuple[Query, str]:
         filters = request.filters.model_dump(exclude_none=True) if request.filters else {}
 
         conversation = await self.conversations.resolve(
@@ -58,6 +65,7 @@ class QueryService:
                 retriever=HybridRetriever(self.session),
                 chat_model=get_chat_model(),
                 settings=self.settings,
+                on_token=on_token,
             )
             result = await runner.run(
                 question=request.question,

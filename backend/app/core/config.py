@@ -66,17 +66,17 @@ class Settings(BaseSettings):
 
     # --- LLM: Groq ---
     groq_api_key: str = ""
-    groq_model: str = "openai/gpt-oss-20b"
+    groq_model: str = "openai/gpt-oss-120b"
     groq_temperature: float = 0.0
-    groq_max_tokens: int = 1024
-    groq_timeout_seconds: int = 30
-    groq_max_retries: int = 4
+    groq_max_tokens: int = 2048
+    groq_timeout_seconds: int = 15
+    groq_max_retries: int = 2
 
     # --- Embeddings ---
     embedding_provider: Literal["local", "huggingface"] = "local"
     embedding_model: str = "BAAI/bge-small-en-v1.5"
     embedding_dim: int = 384
-    embedding_batch_size: int = 32
+    embedding_batch_size: int = 64
     hf_api_token: str = ""
 
     # --- Reranking ---
@@ -99,10 +99,10 @@ class Settings(BaseSettings):
     chunk_overlap: int = 64
 
     # --- Retrieval ---
-    retrieval_top_k: int = 5
-    retrieval_candidate_k: int = 20
+    retrieval_top_k: int = 6
+    retrieval_candidate_k: int = 30
     rrf_k: int = 60
-    min_relevance_score: float = 0.15
+    min_relevance_score: float = 0.10
 
     # --- Agent workflow ---
     agent_max_iterations: int = 8
@@ -156,10 +156,8 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def _guard_production_secrets(self) -> Settings:
         if self.environment == "production":
-            if not self.secret_key or self.secret_key == DEFAULT_SECRET:
-                import secrets
-
-                object.__setattr__(self, "secret_key", secrets.token_urlsafe(48))
+            if self.secret_key == DEFAULT_SECRET:
+                raise ValueError("SECRET_KEY must be set to a strong value in production")
             if not self.groq_api_key:
                 raise ValueError("GROQ_API_KEY must be configured in production")
         return self

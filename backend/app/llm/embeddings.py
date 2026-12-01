@@ -54,6 +54,12 @@ class LocalEmbeddingModel:
                     logger.info(
                         "loading_embedding_model", extra={"model": self._settings.embedding_model}
                     )
+                    import os
+                    try:
+                        import torch
+                        torch.set_num_threads(min(4, os.cpu_count() or 1))
+                    except Exception:
+                        pass
                     self._model = SentenceTransformer(
                         self._settings.embedding_model, device="cpu"
                     )

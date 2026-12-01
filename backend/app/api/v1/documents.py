@@ -59,9 +59,10 @@ async def upload_document(
     file: Annotated[UploadFile, File(description="PDF, TXT, or DOCX document")],
     category: Annotated[str | None, Form()] = None,
     collection: Annotated[str, Form()] = "default",
+    background: bool = False,
 ) -> DocumentRead:
     document = await DocumentService(session).create_document(
-        upload=file, owner=user, category=category, collection=collection
+        upload=file, owner=user, category=category, collection=collection, background=background
     )
     return DocumentRead.model_validate(document)
 

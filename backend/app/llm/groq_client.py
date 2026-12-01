@@ -17,6 +17,7 @@ import asyncio
 import logging
 import random
 from functools import lru_cache
+from typing import Any
 
 from app.core.config import Settings, get_settings
 from app.core.exceptions import ProviderError, RateLimitError
@@ -88,40 +89,142 @@ class GroqChatModel:
             kwargs["response_format"] = {"type": "json_object"}
 
         retryable = (groq.RateLimitError, groq.APITimeoutError, groq.APIConnectionError)
-        delay = 1.0
-        attempt = 0
-        while True:
-            attempt += 1
-            try:
-                response = await self._client.chat.completions.create(**kwargs)
-                return self._to_result(response)
-            except groq.AuthenticationError as exc:
-                raise ProviderError(
-                    "Groq rejected the API credentials.", code="groq_auth_error"
-                ) from exc
-            except groq.BadRequestError as exc:
-                raise ProviderError(
-                    "Groq rejected the request parameters.", code="groq_bad_request"
-                ) from exc
-            except retryable as exc:
-                if attempt >= settings.groq_max_retries:
-                    logger.warning("groq_retries_exhausted", extra={"attempts": attempt})
-                    raise RateLimitError(
-                        "Groq is temporarily unavailable or rate limiting requests.",
-                        code="groq_unavailable",
+        models_to_try = [settings.groq_model]
+        backup_model = (
+            "openai/gpt-oss-20b"
+            if settings.groq_model == "openai/gpt-oss-120b"
+            else "openai/gpt-oss-120b"
+        )
+        if backup_model not in models_to_try:
+            models_to_try.append(backup_model)
+
+        last_exc: Exception | None = None
+        for idx, current_model in enumerate(models_to_try):
+            kwargs["model"] = current_model
+            if current_model.startswith("openai/gpt-oss"):
+                kwargs["reasoning_effort"] = "low"
+            else:
+                kwargs.pop("reasoning_effort", None)
+            has_next_model = idx + 1 < len(models_to_try)
+            delay = 0.5
+            attempt = 0
+            while attempt < settings.groq_max_retries:
+                attempt += 1
+                try:
+                    response = await self._client.chat.completions.create(**kwargs)
+                    return self._to_result(response)
+                except groq.AuthenticationError as exc:
+                    raise ProviderError(
+                        "Groq rejected the API credentials.", code="groq_auth_error"
                     ) from exc
-                await asyncio.sleep(self._backoff_delay(exc, delay))
-                delay = min(delay * 2, self._MAX_RETRY_DELAY)
-            except groq.APIStatusError as exc:
-                status = getattr(exc, "status_code", 0)
-                if status >= 500 and attempt < settings.groq_max_retries:
-                    logger.warning("groq_server_error", extra={"status": status})
-                    await asyncio.sleep(self._backoff_delay(exc, delay))
+                except groq.BadRequestError as exc:
+                    raise ProviderError(
+                        "Groq rejected the request parameters.", code="groq_bad_request"
+                    ) from exc
+                except retryable as exc:
+                    last_exc = exc
+                    if isinstance(exc, groq.RateLimitError) and has_next_model:
+                        logger.warning(
+                            "groq_rate_limit_switching_model",
+                            extra={"model": current_model},
+                        )
+                        break
+                    if attempt >= settings.groq_max_retries:
+                        logger.warning(
+                            "groq_retries_exhausted_for_model",
+                            extra={"model": current_model, "attempts": attempt},
+                        )
+                        break
+                    await asyncio.sleep(min(self._backoff_delay(exc, delay), 2.0))
                     delay = min(delay * 2, self._MAX_RETRY_DELAY)
+                except groq.APIStatusError as exc:
+                    last_exc = exc
+                    status = getattr(exc, "status_code", 0)
+                    if status >= 500 and attempt < settings.groq_max_retries:
+                        logger.warning(
+                            "groq_server_error",
+                            extra={"model": current_model, "status": status},
+                        )
+                        await asyncio.sleep(min(self._backoff_delay(exc, delay), 2.0))
+                        delay = min(delay * 2, self._MAX_RETRY_DELAY)
+                        continue
+                    break
+
+        if isinstance(last_exc, retryable):
+            raise RateLimitError(
+                "Groq is temporarily unavailable or rate limiting requests.",
+                code="groq_unavailable",
+            ) from last_exc
+        raise ProviderError(
+            "Groq returned an error response.", code="groq_error"
+        ) from (last_exc or RuntimeError("Unknown Groq error"))
+
+    async def chat_stream(
+        self,
+        messages: list[Message],
+        *,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        on_token: Any | None = None,
+    ) -> ChatResult:
+        settings = self._settings
+        kwargs: dict = {
+            "model": settings.groq_model,
+            "messages": messages,
+            "temperature": settings.groq_temperature if temperature is None else temperature,
+            "max_tokens": settings.groq_max_tokens if max_tokens is None else max_tokens,
+            "stream": True,
+        }
+
+        models_to_try = [settings.groq_model]
+        backup_model = (
+            "openai/gpt-oss-20b"
+            if settings.groq_model == "openai/gpt-oss-120b"
+            else "openai/gpt-oss-120b"
+        )
+        if backup_model not in models_to_try:
+            models_to_try.append(backup_model)
+
+        for current_model in models_to_try:
+            kwargs["model"] = current_model
+            if current_model.startswith("openai/gpt-oss"):
+                kwargs["reasoning_effort"] = "low"
+            else:
+                kwargs.pop("reasoning_effort", None)
+            try:
+                stream = await self._client.chat.completions.create(**kwargs)
+                content_parts: list[str] = []
+                async for chunk in stream:
+                    delta = chunk.choices[0].delta.content if chunk.choices else ""
+                    if delta:
+                        content_parts.append(delta)
+                        if on_token is not None:
+                            res = on_token(delta)
+                            if asyncio.iscoroutine(res):
+                                await res
+                full_content = "".join(content_parts)
+                if not full_content.strip():
+                    logger.warning(
+                        "groq_stream_empty_content",
+                        extra={"model": current_model},
+                    )
                     continue
-                raise ProviderError(
-                    "Groq returned an error response.", code="groq_error"
-                ) from exc
+                return ChatResult(
+                    content=full_content,
+                    model=current_model,
+                    prompt_tokens=None,
+                    completion_tokens=None,
+                    finish_reason="stop",
+                )
+            except Exception as exc:
+                logger.warning(
+                    "groq_stream_failed_trying_next",
+                    extra={"model": current_model, "error": str(exc)},
+                )
+                continue
+
+        # If streaming fails on all candidates, fallback to normal non-streaming chat
+        return await self.chat(messages, temperature=temperature, max_tokens=max_tokens)
 
     @staticmethod
     def _to_result(response: object) -> ChatResult:

@@ -44,6 +44,7 @@ export async function uploadDocument(
 
   const { data } = await api.post<Document>("/documents", form, {
     headers: { "Content-Type": "multipart/form-data" },
+    params: { background: true },
   });
   return data;
 }

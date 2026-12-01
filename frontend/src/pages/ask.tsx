@@ -20,7 +20,7 @@ import {
   listConversations,
 } from "@/api/conversations";
 import { submitFeedback } from "@/api/feedback";
-import { submitQuery } from "@/api/query";
+import { submitQuery, submitQueryStream } from "@/api/query";
 import { PageHeader } from "@/components/page-header";
 import { Spinner } from "@/components/spinner";
 import { VerificationBadge } from "@/components/status-badge";
@@ -70,6 +70,7 @@ export function AskPage() {
   const [collection, setCollection] = React.useState("");
   const [topK, setTopK] = React.useState("");
   const [feedback, setFeedback] = React.useState<Record<string, number>>({});
+  const [streamingText, setStreamingText] = React.useState<string | null>(null);
   const bottomRef = React.useRef<HTMLDivElement>(null);
 
   const conversationsQuery = useQuery({
@@ -80,6 +81,7 @@ export function AskPage() {
   const openConversation = React.useCallback(async (id: string) => {
     setConversationId(id);
     setPendingQuestion(null);
+    setStreamingText(null);
     setMessages([]);
     setLoadingHistory(true);
     try {
@@ -93,15 +95,20 @@ export function AskPage() {
   }, []);
 
   const mutation = useMutation({
-    mutationFn: submitQuery,
+    mutationFn: (vars: Parameters<typeof submitQuery>[0]) =>
+      submitQueryStream(vars, (token) => {
+        setStreamingText((prev) => (prev ?? "") + token);
+      }),
     onSuccess: (result) => {
       setPendingQuestion(null);
+      setStreamingText(null);
       setMessages((prev) => [...prev, result]);
       if (result.conversation_id) setConversationId(result.conversation_id);
       void queryClient.invalidateQueries({ queryKey: ["conversations"] });
     },
     onError: (error, variables) => {
       setPendingQuestion(null);
+      setStreamingText(null);
       setQuestion(variables.question);
       toast.error(getApiError(error).message);
     },
@@ -115,6 +122,7 @@ export function AskPage() {
         setConversationId(null);
         setMessages([]);
         setPendingQuestion(null);
+        setStreamingText(null);
       }
       void queryClient.invalidateQueries({ queryKey: ["conversations"] });
     },
@@ -123,12 +131,13 @@ export function AskPage() {
 
   React.useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [messages, pendingQuestion]);
+  }, [messages, pendingQuestion, streamingText]);
 
   const startNewChat = React.useCallback(() => {
     setConversationId(null);
     setMessages([]);
     setPendingQuestion(null);
+    setStreamingText(null);
     setQuestion("");
   }, []);
 
@@ -136,6 +145,7 @@ export function AskPage() {
     const trimmed = value.trim();
     if (!trimmed || mutation.isPending) return;
     setPendingQuestion(trimmed);
+    setStreamingText(null);
     setQuestion("");
     mutation.mutate({
       question: trimmed,
@@ -240,7 +250,16 @@ export function AskPage() {
                 {pendingQuestion ? (
                   <>
                     <UserBubble text={pendingQuestion} />
-                    <AnswerSkeleton />
+                    {streamingText ? (
+                      <div className="flex justify-start">
+                        <div className="w-full max-w-[85%] rounded-2xl rounded-bl-sm border bg-muted/40 px-4 py-3 text-sm whitespace-pre-wrap leading-relaxed shadow-sm">
+                          {streamingText}
+                          <span className="inline-block h-4 w-1.5 animate-pulse bg-primary ml-1 align-middle" />
+                        </div>
+                      </div>
+                    ) : (
+                      <AnswerSkeleton />
+                    )}
                   </>
                 ) : null}
 

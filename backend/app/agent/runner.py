@@ -39,9 +39,15 @@ class AgentRunner:
         retriever: HybridRetriever,
         chat_model: ChatModel,
         settings: Settings | None = None,
+        on_token: Any | None = None,
     ) -> None:
         self.settings = settings or get_settings()
-        self.nodes = AgentNodes(retriever=retriever, chat_model=chat_model, settings=self.settings)
+        self.nodes = AgentNodes(
+            retriever=retriever,
+            chat_model=chat_model,
+            settings=self.settings,
+            on_token=on_token,
+        )
         self.graph = build_agent_graph(self.nodes)
 
     async def run(
